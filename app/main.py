@@ -2,15 +2,22 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.database import check_mysql, dispose_engine
 from app.db.database import get_db
+from app.models.ledger_entry import (
+    ACCOUNT_MERCHANT_PENDING,
+    ACCOUNT_PLATFORM_CASH,
+    LedgerDirection,
+    LedgerEntry,
+)
 from app.models.payment import Payment, PaymentStatus
 from app.models.webhook_event import WebhookEvent
 from app.redis_conn import check_redis, close_redis
+from app.schemas.ledger import LedgerEntryResponse
 from app.schemas.payment import PaymentCreate, PaymentResponse
 from app.schemas.webhook import PaymentProviderWebhookRequest, PaymentProviderWebhookResponse
 from app.services.payment_lock import PaymentLockService, get_payment_lock_service
@@ -116,6 +123,28 @@ def get_payment(payment_id: int, db: Session = Depends(get_db)) -> PaymentRespon
     return _to_payment_response(payment)
 
 
+def _to_ledger_entry_response(entry: LedgerEntry) -> LedgerEntryResponse:
+    return LedgerEntryResponse(
+        id=entry.id,
+        payment_id=entry.payment_id,
+        account=entry.account,
+        direction=entry.direction.value,
+        amount=entry.amount,
+        currency=entry.currency,
+        created_at=entry.created_at,
+    )
+
+
+@app.get("/payments/{payment_id}/ledger", response_model=list[LedgerEntryResponse])
+def get_payment_ledger(payment_id: int, db: Session = Depends(get_db)) -> list[LedgerEntryResponse]:
+    if db.get(Payment, payment_id) is None:
+        raise HTTPException(status_code=404, detail="payment not found")
+    rows = db.execute(
+        select(LedgerEntry).where(LedgerEntry.payment_id == payment_id).order_by(LedgerEntry.id)
+    ).scalars().all()
+    return [_to_ledger_entry_response(r) for r in rows]
+
+
 @app.post("/webhooks/payment-provider", response_model=PaymentProviderWebhookResponse)
 def payment_provider_webhook(
     payload: PaymentProviderWebhookRequest,
@@ -128,8 +157,11 @@ def payment_provider_webhook(
     if db.execute(dup_stmt).scalar_one_or_none() is not None:
         return PaymentProviderWebhookResponse(processed=False, reason="duplicate webhook event")
 
-    payment = db.get(Payment, payload.payment_id)
+    payment = db.execute(
+        select(Payment).where(Payment.id == payload.payment_id).with_for_update()
+    ).scalar_one_or_none()
     if payment is None:
+        db.rollback()
         raise HTTPException(status_code=404, detail="payment not found")
 
     if payload.event_type == "payment.succeeded":
@@ -146,6 +178,30 @@ def payment_provider_webhook(
             processed=True,
         )
     )
+
+    if payload.event_type == "payment.succeeded":
+        ledger_n = db.scalar(
+            select(func.count()).select_from(LedgerEntry).where(LedgerEntry.payment_id == payment.id)
+        )
+        if ledger_n == 0:
+            db.add(
+                LedgerEntry(
+                    payment_id=payment.id,
+                    account=ACCOUNT_MERCHANT_PENDING,
+                    direction=LedgerDirection.CREDIT,
+                    amount=payment.amount,
+                    currency=payment.currency,
+                )
+            )
+            db.add(
+                LedgerEntry(
+                    payment_id=payment.id,
+                    account=ACCOUNT_PLATFORM_CASH,
+                    direction=LedgerDirection.DEBIT,
+                    amount=payment.amount,
+                    currency=payment.currency,
+                )
+            )
 
     try:
         db.commit()
