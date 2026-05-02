@@ -1,37 +1,12 @@
-from collections.abc import Generator
+import uuid
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
 
-from app.db.database import Base, get_db
 from app.main import app
 from app.services.payment_lock import get_payment_lock_service
 
 
-engine = create_engine(
-    "sqlite+pysqlite:///:memory:",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
-TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base.metadata.create_all(bind=engine)
-
-
-def override_get_db() -> Generator[Session, None, None]:
-    db = TestingSessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-app.dependency_overrides[get_db] = override_get_db
-client = TestClient(app)
-
-
-def test_create_payment_and_idempotent_replay() -> None:
+def test_create_payment_and_idempotent_replay(client: TestClient) -> None:
     payload = {
         "merchant_id": "m1",
         "amount": "100.00",
@@ -50,7 +25,7 @@ def test_create_payment_and_idempotent_replay() -> None:
     assert p1["status"] == "PENDING"
 
 
-def test_reuse_same_idempotency_key_but_different_amount_returns_409() -> None:
+def test_reuse_same_idempotency_key_but_different_amount_returns_409(client: TestClient) -> None:
     first = {
         "merchant_id": "m2",
         "amount": "100.00",
@@ -68,7 +43,7 @@ def test_reuse_same_idempotency_key_but_different_amount_returns_409() -> None:
     assert conflict.status_code == 409
 
 
-def test_get_payment_by_id() -> None:
+def test_get_payment_by_id(client: TestClient) -> None:
     payload = {
         "merchant_id": "m3",
         "amount": "123.45",
@@ -85,7 +60,7 @@ def test_get_payment_by_id() -> None:
     assert data["merchant_id"] == "m3"
 
 
-def test_get_payment_not_found() -> None:
+def test_get_payment_not_found(client: TestClient) -> None:
     response = client.get("/payments/999999")
     assert response.status_code == 404
 
@@ -100,13 +75,13 @@ class _BusyPaymentLockService:
         pass
 
 
-def test_post_payments_returns_423_when_lock_cannot_be_acquired() -> None:
+def test_post_payments_returns_423_when_lock_cannot_be_acquired(client: TestClient) -> None:
     app.dependency_overrides[get_payment_lock_service] = lambda: _BusyPaymentLockService()
     payload = {
         "merchant_id": "m-busy",
         "amount": "1.00",
         "currency": "TWD",
-        "idempotency_key": "busy-key",
+        "idempotency_key": f"busy-{uuid.uuid4()}",
     }
     resp = client.post("/payments", json=payload)
     assert resp.status_code == 423

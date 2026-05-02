@@ -9,8 +9,10 @@ from sqlalchemy.orm import Session
 from app.db.database import check_mysql, dispose_engine
 from app.db.database import get_db
 from app.models.payment import Payment, PaymentStatus
+from app.models.webhook_event import WebhookEvent
 from app.redis_conn import check_redis, close_redis
 from app.schemas.payment import PaymentCreate, PaymentResponse
+from app.schemas.webhook import PaymentProviderWebhookRequest, PaymentProviderWebhookResponse
 from app.services.payment_lock import PaymentLockService, get_payment_lock_service
 
 
@@ -112,3 +114,43 @@ def get_payment(payment_id: int, db: Session = Depends(get_db)) -> PaymentRespon
     if payment is None:
         raise HTTPException(status_code=404, detail="payment not found")
     return _to_payment_response(payment)
+
+
+@app.post("/webhooks/payment-provider", response_model=PaymentProviderWebhookResponse)
+def payment_provider_webhook(
+    payload: PaymentProviderWebhookRequest,
+    db: Session = Depends(get_db),
+) -> PaymentProviderWebhookResponse:
+    dup_stmt = select(WebhookEvent).where(
+        WebhookEvent.provider_transaction_id == payload.provider_transaction_id,
+        WebhookEvent.event_type == payload.event_type,
+    )
+    if db.execute(dup_stmt).scalar_one_or_none() is not None:
+        return PaymentProviderWebhookResponse(processed=False, reason="duplicate webhook event")
+
+    payment = db.get(Payment, payload.payment_id)
+    if payment is None:
+        raise HTTPException(status_code=404, detail="payment not found")
+
+    if payload.event_type == "payment.succeeded":
+        payment.status = PaymentStatus.SUCCESS
+    else:
+        payment.status = PaymentStatus.FAILED
+
+    db.add(
+        WebhookEvent(
+            provider_transaction_id=payload.provider_transaction_id,
+            event_type=payload.event_type,
+            payment_id=payload.payment_id,
+            payload=payload.model_dump(mode="json"),
+            processed=True,
+        )
+    )
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return PaymentProviderWebhookResponse(processed=False, reason="duplicate webhook event")
+
+    return PaymentProviderWebhookResponse(processed=True)
