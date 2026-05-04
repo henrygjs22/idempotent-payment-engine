@@ -1,5 +1,15 @@
 # idempotent-payment-engine
 
+## Highlights
+
+- Idempotent payment processing with database-level and application-level guarantees
+- Redis-based distributed locking to mitigate race conditions
+- Webhook duplicate handling using database uniqueness constraints
+- Transaction-safe updates with SELECT FOR UPDATE
+- Simplified double-entry ledger modeling for payment accounting
+
+---
+
 Transaction-aware payment API demo: **idempotent creates**, **Redis row locks**, **MySQL transactions**, **deduplicated provider webhooks**, and **minimal double-entry ledger** on success.
 
 ---
@@ -14,9 +24,13 @@ This repository is a **small backend** that shows how to reduce duplicate charge
 
 It is intentionally **simple** (sync FastAPI + SQLAlchemy, no queue) so the patterns stay easy to read in interviews and code reviews.
 
+**Config:** copy [`.env.example`](.env.example) to `.env` for local MySQL/Redis URLs and Compose credentials. **Design notes:** see [PROJECT_NOTES.md](PROJECT_NOTES.md).
+
 ---
 
 ## Problem this project solves
+
+In real-world payment systems, retries from clients and duplicated callbacks from providers are common and must be handled safely.
 
 Without safeguards, retries and concurrency can cause:
 
@@ -28,6 +42,12 @@ Without safeguards, retries and concurrency can cause:
 | Partial writes | Payment updated but webhook/ledger not recorded (or the opposite) |
 
 This project addresses those with **DB uniqueness**, **Redis locks**, **single-commit transactions**, **webhook dedupe**, and **ledger guardrails**.
+
+## Design trade-offs
+
+- Redis lock is used to reduce contention, but not relied on for correctness
+- Database constraints are the source of truth for idempotency
+- System remains synchronous for simplicity and interview readability
 
 ---
 
@@ -57,6 +77,13 @@ This project addresses those with **DB uniqueness**, **Redis locks**, **single-c
                           │  ledger)    │
                           └─────────────┘
 ```
+
+**Design intent**
+
+- Redis lock reduces concurrent write conflicts at the application layer
+- Database unique constraints guarantee final consistency
+- SELECT FOR UPDATE ensures transactional safety during webhook processing
+- Ledger entries are written only once to prevent financial duplication
 
 **Flow summary**
 
@@ -190,6 +217,12 @@ Tests use **in-memory SQLite** and **fakeredis**; they do not require Docker.
 
 ---
 
+## CI
+
+On every **push** and **pull request**, GitHub Actions runs **`pytest -q`** on **Python 3.11** (see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)). No MySQL or Redis service is started in CI.
+
+---
+
 ## Demo scripts (curl)
 
 With the API listening on `http://127.0.0.1:8000`:
@@ -249,6 +282,8 @@ curl -s http://127.0.0.1:8000/payments/PAYMENT_ID/ledger
 ---
 
 ## Future improvements
+
+Longer rationale and trade-offs: [PROJECT_NOTES.md](PROJECT_NOTES.md).
 
 - **Outbox / queue** for webhooks and async settlement
 - **Stronger ledger invariants** (triggers, balance checks, immutable journal)

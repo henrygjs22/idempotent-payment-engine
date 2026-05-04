@@ -1,6 +1,10 @@
+# idempotent-payment-engine — Python / FastAPI
+# Essentials: __pycache__, *.pyc, .pytest_cache, .venv, .env, coverage, OS/editor junk — see below.
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
+*.pyc
 *$py.class
 
 # C extensions
@@ -216,3 +220,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- OS & editors (local noise; keep repo clean) ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*~
+.idea/
